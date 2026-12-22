@@ -1210,6 +1210,26 @@ function orderMove(units, x, z, attackMove) {
     u.tx = clamp(x + ox, 25, WORLD_W - 25); u.tz = clamp(z + oz, 25, WORLD_H - 25);
     u.state = attackMove ? 'attackmove' : 'move';
     u.am = !!attackMove; u.targetId = 0; u.path = null; u.repath = false; u.pi = 0; u.gx = undefined;
+    // SMART STOP: if the destination lands on (or inside) an enemy, engage that enemy
+    // from weapon range instead of driving into contact — e.g. when a tap/click aimed
+    // at an enemy misses the entity pick and becomes a plain move onto its position.
+    if (!u.air && u.def.range > 0) {
+      let best = null, bd = 1e12;
+      const consider = (e) => {
+        if (e.team === u.team || e.hp <= 0 || e.dead || !canHit(u, e)) return;
+        const rr = (e.def.radius || 12) + 34;
+        const dd = dist2(u.tx, u.tz, e.x, e.z);
+        if (dd < rr * rr && dd < bd) { bd = dd; best = e; }
+      };
+      for (const e of S.units) consider(e);
+      for (const e of S.buildings) consider(e);
+      if (best) {
+        const rngNow = u.def.range + (best.def.radius || 0) * 0.75;
+        if (dist(u.x, u.z, best.x, best.z) <= rngNow + 30 || findPath(u.x, u.z, best.x, best.z, !!u.amph)) {
+          u.targetId = best.id; u.state = 'attack'; // u.am preserved: attack-move resumes after the kill
+        }
+      }
+    }
     if (u.air) {
       u.order = { x: u.tx, z: u.tz, am: !!attackMove, tid: 0, explicit: false };
       if (u.def.arch !== 'heli') {

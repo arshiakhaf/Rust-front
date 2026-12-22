@@ -71,7 +71,7 @@ function lighten(hex, f) {
 
 // ---------- config (readable by wrapper worker) ----------
 const RF_CONFIG = {
-  version: '2.5.0',
+  version: '2.5.1',
   orientation: 'landscape',
   lan: { defaultPort: 8765, urlScheme: 'ws://<host>:<port>', snapshotHz: 10, maxPlayers: 10, room: 'rf' },
   world: { w: 2400, h: 1800, cell: 30 },

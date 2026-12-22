@@ -10,6 +10,7 @@ const AudioSys = {
   intensity: 0, tension: 0,
   unlockTries: 0, unlocked: false, _listenersBound: false, volScale: 1,
   buffers: {}, ambBuffers: [], ambStarted: false, ambTimer: null, musicTimer: null,
+  famEvents: {}, famLast: {}, voicesActive: 0, comp: null,
   ambCur: null, ambNext: null, ambIdx: -1, ambNextAt: 0,
   // Create / resume the AudioContext. MUST be called synchronously from a user gesture.
   init() {
@@ -19,7 +20,11 @@ const AudioSys = {
       if (!this.ctx) {
         this.ctx = new AC();
         this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.6;
-        this.master.connect(this.ctx.destination);
+        // gentle bus compressor: tames peaks so overlapping battle sounds never spike harshly
+        this.comp = this.ctx.createDynamicsCompressor();
+        this.comp.threshold.value = -20; this.comp.knee.value = 18; this.comp.ratio.value = 6;
+        this.comp.attack.value = 0.004; this.comp.release.value = 0.25;
+        this.master.connect(this.comp); this.comp.connect(this.ctx.destination);
         this.sfxGain = this.ctx.createGain(); this.sfxGain.gain.value = 0.85; this.sfxGain.connect(this.master);
         this.ambGain = this.ctx.createGain(); this.ambGain.gain.value = 0.34; this.ambGain.connect(this.master);
         const len = Math.floor(this.ctx.sampleRate * 1.2);
@@ -96,8 +101,8 @@ const AudioSys = {
     }).catch(() => { self._loading = false; });
   },
   buf(name) { return this.buffers[name] || null; },
-  // play a sampled buffer once (vol already includes distance attenuation via volScale)
-  play(name, vol, rate, delay, dur) {
+  // play a sampled buffer once. opts {x,z,att} enables distance lowpass + stereo pan.
+  play(name, vol, rate, delay, dur, opts) {
     if (!this.ctx || this.muted) return;
     const b = Array.isArray(name) ? this.buffers[name[(Math.random() * name.length) | 0]] : this.buffers[name];
     if (!b) return;
@@ -107,10 +112,61 @@ const AudioSys = {
       s.playbackRate.value = rate || 1;
       const g = this.ctx.createGain();
       g.gain.value = Math.max(0.0001, (vol || 0.5) * (this.volScale || 1));
-      s.connect(g); g.connect(this.sfxGain || this.master);
-      s.start(t0);
+      let head = s;
+      if (opts && opts.x !== undefined && opts.x !== null && R3.ok) {
+        // far sounds get muffled and panned toward their side of the screen
+        const att = (opts.att !== undefined) ? opts.att : 1;
+        const f = this.ctx.createBiquadFilter();
+        f.type = 'lowpass'; f.frequency.value = 550 + att * att * 11500;
+        s.connect(f); head = f;
+        if (this.ctx.createStereoPanner) {
+          const pn = this.ctx.createStereoPanner();
+          pn.pan.value = clamp((opts.x - R3.cam.tx) / 520, -0.85, 0.85);
+          head.connect(pn); head = pn;
+        }
+      }
+      head.connect(g); g.connect(this.sfxGain || this.master);
+      this.voicesActive++;
+      s.onended = () => { this.voicesActive = Math.max(0, this.voicesActive - 1); };
+      try { s.start(t0); } catch (e) { this.voicesActive = Math.max(0, this.voicesActive - 1); return; }
       if (dur) { try { s.stop(t0 + dur); } catch (e) {} }
     } catch (e) {}
+  },
+  // Smart weapon-sound dispatcher: per-family cooldown + density thinning + anti-repeat
+  // variant pick + global voice cap. Sustained fire becomes intermittent and calm instead
+  // of a wall of identical repeated samples. prio 1 = small arms, 2 = heavy effects.
+  fire(fam, samples, vol, rateLo, rateHi, x, z, prio, gap) {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (this.last[fam] !== undefined && now - this.last[fam] < gap) return;
+    let arr = this.famEvents[fam];
+    if (!arr) arr = this.famEvents[fam] = [];
+    while (arr.length && now - arr[0] > 0.6) arr.shift();
+    const c = arr.length;
+    let pSkip = 0, vScale = 1;
+    if (prio <= 1) {
+      if (c >= 7) { pSkip = 0.55; vScale = 0.5; }
+      else if (c >= 4) { pSkip = 0.3; vScale = 0.72; }
+      else if (c >= 2) { vScale = 0.9; }
+    } else {
+      if (c >= 5) { pSkip = 0.4; vScale = 0.68; }
+      else if (c >= 3) { vScale = 0.85; }
+    }
+    this.last[fam] = now;
+    arr.push(now); // suppressed shots still count: sustained fire keeps density high
+    if (pSkip && Math.random() < pSkip) return;
+    if (this.voicesActive >= (prio >= 2 ? 13 : 9)) return;
+    let name = samples;
+    if (Array.isArray(samples) && samples.length > 1) {
+      let idx = (Math.random() * samples.length) | 0;
+      if (idx === this.famLast[fam]) idx = (idx + 1) % samples.length; // never the same take twice in a row
+      this.famLast[fam] = idx;
+      name = samples[idx];
+    }
+    const att = sfxAtten(x, z);
+    this.volScale = att;
+    const rate = (rateLo !== undefined) ? rand(rateLo, rateHi) : 1;
+    this.play(name, vol * vScale * rand(0.88, 1.08), rate, prio <= 1 ? rand(0, 0.014) : 0, 0, { x, z, att });
   },
   // minimal procedural fallback (only used if sample data is missing, e.g. raw dev load)
   tone(freq, dur, type, vol, slideTo, delay) {
@@ -190,30 +246,30 @@ function sfx(name, x, z) {
       case 'error': if (A.can('error', 0.25)) A.play('beep', 0.4, 0.7, 0, 0.3); break;
       case 'deny': if (A.can('deny', 0.25)) A.play('beep', 0.35, 0.55, 0, 0.3); break;
       case 'warn': if (A.can('warn', 1.2)) A.play('beep', 0.4, 0.8, 0, 0.25); break;
-      case 'shot': if (A.can('shot', 0.032)) A.play('gun', 0.5, rand(0.94, 1.06)); break;
-      case 'mg': if (A.can('mg', 0.055)) A.play('gatling', 0.42, rand(0.95, 1.08)); break;
-      case 'autocannon': if (A.can('autocannon', 0.07)) A.play('autocan', 0.6, rand(0.95, 1.05)); break;
-      case 'shell': if (A.can('shell', 0.06)) A.play(['cannon1', 'cannon2'], 0.85, rand(0.94, 1.05)); break;
-      case 'rocket': if (A.can('rocket', 0.11)) A.play('rocket', 0.55, rand(0.95, 1.05)); break;
-      case 'missile': if (A.can('missile', 0.28)) { A.play('launch', 0.75); A.play('hiss' in A.buffers ? 'hiss' : 'rocket', 0.3, 0.8, 0.05); } break;
-      case 'mlrs': if (A.can('mlrs', 0.09)) A.play('rocket', 0.5, rand(0.8, 0.92)); break;
-      case 'flak': if (A.can('flak', 0.1)) A.play('pop', 0.55); break;
-      case 'laser': if (A.can('laser', 0.12)) A.play('flare', 0.35, 1.5); break;
-      case 'explode': if (A.can('explode', 0.065)) {
-        if (att < 0.32) A.play('distant', 0.5, rand(0.95, 1.05));
-        else A.play(['expl1', 'expl2', 'expl3'], 0.8, rand(0.92, 1.08));
-      } break;
-      case 'bigexplode': if (A.can('bigexplode', 0.13)) {
-        if (att < 0.3) A.play('distant', 0.65, 0.9);
-        else { A.play('blast', 0.95); A.play('thud', 0.5, 0.8, 0.12); }
-      } break;
-      case 'collapse': if (A.can('collapse', 0.3)) { A.play('blast', 0.85, 0.85); A.play('thud', 0.6, 0.7, 0.25); A.play('clang1', 0.3, 0.8, 0.4); } break;
-      case 'repair': if (A.can('repair', 0.16)) A.play(Math.random() < 0.5 ? 'clang1' : 'clang2', 0.32, rand(1.1, 1.5)); break;
+      case 'shot': A.fire('shot', 'gun', 0.42, 0.86, 1.14, x, z, 1, 0.085); break;
+      case 'mg': A.fire('mg', 'gatling', 0.36, 0.9, 1.12, x, z, 1, 0.105); break;
+      case 'autocannon': A.fire('autocannon', 'autocan', 0.52, 0.9, 1.1, x, z, 1, 0.09); break;
+      case 'shell': A.fire('shell', ['cannon1', 'cannon2'], 0.78, 0.9, 1.08, x, z, 2, 0.11); break;
+      case 'rocket': A.fire('rocket', 'rocket', 0.5, 0.92, 1.06, x, z, 1, 0.15); break;
+      case 'missile': if (A.can('missile', 0.3)) { A.fire('missile', 'launch', 0.68, 0.95, 1.05, x, z, 2, 0.3); A.play('rocket', 0.22, 0.8, 0.05, 0, { x, z, att }); } break;
+      case 'mlrs': A.fire('mlrs', 'rocket', 0.45, 0.78, 0.92, x, z, 1, 0.13); break;
+      case 'flak': A.fire('flak', 'pop', 0.5, 0.92, 1.08, x, z, 1, 0.15); break;
+      case 'laser': A.fire('laser', 'flare', 0.3, 1.42, 1.58, x, z, 1, 0.2); break;
+      case 'explode':
+        if (att < 0.32) A.fire('explodeFar', 'distant', 0.5, 0.95, 1.05, x, z, 1, 0.18);
+        else A.fire('explode', ['expl1', 'expl2', 'expl3'], 0.72, 0.9, 1.1, x, z, 2, 0.11);
+        break;
+      case 'bigexplode':
+        if (att < 0.3) A.fire('explodeFar', 'distant', 0.62, 0.88, 0.95, x, z, 2, 0.22);
+        else if (A.can('bigexplode', 0.18)) { A.fire('bigexplode', 'blast', 0.88, 0.97, 1.03, x, z, 2, 0.18); A.play('thud', 0.45, 0.8, 0.12, 0, { x, z, att }); }
+        break;
+      case 'collapse': if (A.can('collapse', 0.35)) { A.play('blast', 0.78, 0.85, 0, 0, { x, z, att }); A.play('thud', 0.5, 0.7, 0.25, 0, { x, z, att }); A.play('clang1', 0.28, 0.8, 0.4, 0, { x, z, att }); } break;
+      case 'repair': A.fire('repair', ['clang1', 'clang2'], 0.3, 1.1, 1.45, x, z, 1, 0.22); break;
       case 'unload': if (A.can('unload', 0.3)) A.play('thud', 0.35, 1.1); break;
       case 'ability': if (A.can('ability', 0.3)) { A.play('ping1', 0.4, 1); A.play('ping2', 0.4, 1, 0.09); } break;
       case 'dome': if (A.can('dome', 0.5)) { A.play('ping1', 0.45, 1); A.play('ping2', 0.45, 1.2, 0.12); } break;
       case 'superweapon': if (A.can('superweapon', 0.5)) { A.play('ignite', 0.7); A.play('boom', 0.55, 0.8, 0.15); A.play('bell2', 0.3, 1, 0.3); } break;
-      case 'flyby': if (A.can('flyby', 0.9)) A.play('boom', 0.6, rand(0.95, 1.1)); break;
+      case 'flyby': A.fire('flyby', 'boom', 0.55, 0.95, 1.1, x, z, 1, 0.9); break;
       case 'start': A.play('bell1', 0.45); A.play('bell2', 0.4, 1, 0.15); break;
       case 'win': A.play('bell1', 0.5); A.play('bell2', 0.5, 1, 0.18); A.play('bell1', 0.4, 1.3, 0.36); break;
       case 'lose': A.play('klaxon', 0.5, 0.7, 0, 0.7); break;
@@ -290,17 +346,17 @@ const Engine = {
       airs.sort((a, b) => a.d - b.d); boats.sort((a, b) => a.d - b.d);
     }
     const prox = (c, i) => clamp(1 - c.d / 900, 0, 1) / (1 + i * 0.5);
-    this.setV(v.tank1, heavy[0] ? 0.16 * prox(heavy[0], 0) : 0, heavy[0] ? 0.92 + 0.14 * prox(heavy[0], 0) : 1);
-    this.setV(v.tank2, heavy[1] ? 0.13 * prox(heavy[1], 1) : 0, heavy[1] ? 0.95 + 0.1 * prox(heavy[1], 1) : 1);
-    this.setV(v.car1, light[0] ? 0.11 * prox(light[0], 0) : 0, light[0] ? 0.95 + 0.12 * prox(light[0], 0) : 1);
-    this.setV(v.car2, light[1] ? 0.09 * prox(light[1], 1) : 0, light[1] ? 0.97 + 0.1 * prox(light[1], 1) : 1);
-    this.setV(v.boat, boats[0] ? 0.11 * clamp(1 - boats[0].d / 900, 0, 1) : 0);
+    this.setV(v.tank1, heavy[0] ? 0.13 * prox(heavy[0], 0) : 0, heavy[0] ? 0.92 + 0.14 * prox(heavy[0], 0) : 1);
+    this.setV(v.tank2, heavy[1] ? 0.11 * prox(heavy[1], 1) : 0, heavy[1] ? 0.95 + 0.1 * prox(heavy[1], 1) : 1);
+    this.setV(v.car1, light[0] ? 0.09 * prox(light[0], 0) : 0, light[0] ? 0.95 + 0.12 * prox(light[0], 0) : 1);
+    this.setV(v.car2, light[1] ? 0.075 * prox(light[1], 1) : 0, light[1] ? 0.97 + 0.1 * prox(light[1], 1) : 1);
+    this.setV(v.boat, boats[0] ? 0.09 * clamp(1 - boats[0].d / 900, 0, 1) : 0);
     this.setV(v.jet, 0); this.setV(v.prop, 0); this.setV(v.rotor, 0);
     if (airs[0]) {
       const a = airs[0], arch = a.u.def.arch, base = clamp(1 - a.d / 900, 0, 1);
-      if (arch === 'heli') this.setV(v.rotor, 0.1 * base, 0.98 + 0.05 * Math.sin(A.ctx.currentTime * 20));
-      else if (arch === 'drone' || arch === 'shahed' || arch === 'loiter') this.setV(v.prop, 0.07 * base);
-      else this.setV(v.jet, (arch === 'jetdrone' ? 0.09 : 0.06) * base, 0.97 + 0.06 * base);
+      if (arch === 'heli') this.setV(v.rotor, 0.085 * base, 0.98 + 0.05 * Math.sin(A.ctx.currentTime * 20));
+      else if (arch === 'drone' || arch === 'shahed' || arch === 'loiter') this.setV(v.prop, 0.06 * base);
+      else this.setV(v.jet, (arch === 'jetdrone' ? 0.08 : 0.05) * base, 0.97 + 0.06 * base);
     }
   },
 };
