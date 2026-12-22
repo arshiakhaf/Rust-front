@@ -925,14 +925,14 @@ function pickEntity(sx, sy) {
     const sp = worldToScreen(e.x, y, e.z);
     if (sp.behind) return;
     const d = Math.hypot(sp.x - sx, sp.y - sy);
-    const thr = Math.max(36, rad * pxPerUnit * 1.3 + 18); // generous tap target (touch-friendly)
+    const thr = Math.max(22, rad * pxPerUnit * 1.15 + 12);
     if (d > thr) return;
     let score = d / thr;
     if (e.kind === 'b') score += 0.25;
     if (own && e.kind === 'u') score -= 0.1;
     if (score < bs) { bs = score; best = e; }
   }
-  for (const u of S.units) test(u, u.def.radius + (u.air ? 10 : 9), u.y + (u.air ? 0 : 2));
+  for (const u of S.units) test(u, u.def.radius + (u.air ? 6 : 3), u.y + (u.air ? 0 : 2));
   for (const b of S.buildings) test(b, b.def.radius * 0.95, S.M.heightAt(b.x, b.z) + 6);
   return best;
 }

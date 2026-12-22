@@ -17,7 +17,7 @@ def audio_data(sub):
             if fn.lower().endswith('.mp3'):
                 with open(os.path.join(d,fn),'rb') as f: out[fn[:-4]] = 'data:audio/mpeg;base64,'+base64.b64encode(f.read()).decode()
     return out
-sfx_data = audio_data('sfx'); amb_data = audio_data('amb')
+sfx_data = audio_data('sfx'); amb_data = {}  # nature ambience removed (player request): war game, no bird/river loops
 audio_js = 'const SFX_DATA = ' + __import__('json').dumps(sfx_data) + ';\nconst AMB_DATA = ' + __import__('json').dumps(amb_data) + ';\n'
 js = audio_js + js
 out_dir = os.path.dirname(out)

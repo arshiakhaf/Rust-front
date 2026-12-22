@@ -172,9 +172,21 @@ function updateUnit(u, dt, p) {
     if (u.expire <= 0) { killEntity(u, -1, true); return; }
   }
   if (!unitCanOperate(u, p)) {
-    // out of fuel: vehicles and aircraft freeze in place but keep their orders;
-    // they resume automatically as soon as fuel is available again.
+    // out of fuel: ground vehicles are immobilized but keep their orders and can still
+    // fight from a standstill; they resume moving automatically once fuel returns.
     if (!u.noFuelWarn || S.time - u.noFuelWarn > 8) { u.noFuelWarn = S.time; }
+    if (d.range > 0 && !u.air) {
+      let tgt2 = u.targetId ? findEnt(u.targetId) : null;
+      if (tgt2 && (tgt2.hp <= 0 || tgt2.dead || tgt2.team === u.team)) { tgt2 = null; u.targetId = 0; }
+      if (!tgt2 && u.scanT <= 0) { u.scanT = 0.4; tgt2 = tryAcquire(u, p, d.range + 12, false); if (tgt2) u.targetId = tgt2.id; }
+      if (tgt2) {
+        const rng2 = d.range + (tgt2.def.radius || 0) * 0.75;
+        if (dist(u.x, u.z, tgt2.x, tgt2.z) <= rng2) {
+          aimUnit(u, tgt2, dt, true);
+          if (u.cd <= 0 && turretAligned(u, tgt2)) { fireFrom(u, tgt2, false); unitFireCd(u, d); }
+        }
+      }
+    }
     updateUnitPos(u); return;
   }
   if (u.air) {
@@ -1210,28 +1222,21 @@ function orderMove(units, x, z, attackMove) {
     u.tx = clamp(x + ox, 25, WORLD_W - 25); u.tz = clamp(z + oz, 25, WORLD_H - 25);
     u.state = attackMove ? 'attackmove' : 'move';
     u.am = !!attackMove; u.targetId = 0; u.path = null; u.repath = false; u.pi = 0; u.gx = undefined;
-    // SMART STOP: if the destination lands on (or inside) an enemy, engage that enemy
-    // from weapon range instead of driving into contact — e.g. when a tap/click aimed
-    // at an enemy misses the entity pick and becomes a plain move onto its position.
-    if (!u.air && u.def.range > 0) {
-      let best = null, bd = 1e12;
-      const consider = (e) => {
-        if (e.team === u.team || e.hp <= 0 || e.dead || !canHit(u, e)) return;
-        const rr = (e.def.radius || 12) + 34;
-        const dd = dist2(u.tx, u.tz, e.x, e.z);
-        if (dd < rr * rr && dd < bd) { bd = dd; best = e; }
-      };
-      for (const e of S.units) consider(e);
-      for (const e of S.buildings) consider(e);
-      if (best) {
-        const rngNow = u.def.range + (best.def.radius || 0) * 0.75;
-        if (dist(u.x, u.z, best.x, best.z) <= rngNow + 30 || findPath(u.x, u.z, best.x, best.z, !!u.amph)) {
-          u.targetId = best.id; u.state = 'attack'; // u.am preserved: attack-move resumes after the kill
-        }
-      }
-    }
     if (u.air) {
       u.order = { x: u.tx, z: u.tz, am: !!attackMove, tid: 0, explicit: false };
+      // kamikaze sent straight onto an enemy dives on it (even if the tap/click missed the entity pick)
+      if (u.def.kamikaze) {
+        let best = null, bd = 1e12;
+        const consider = (e) => {
+          if (e.team === u.team || e.hp <= 0 || e.dead || !canHit(u, e)) return;
+          const rr = (e.def.radius || 12) + 34;
+          const dd = dist2(u.tx, u.tz, e.x, e.z);
+          if (dd < rr * rr && dd < bd) { bd = dd; best = e; }
+        };
+        for (const e of S.units) consider(e);
+        for (const e of S.buildings) consider(e);
+        if (best) { u.order.tid = best.id; u.order.explicit = true; u.order.am = false; u.order.x = best.x; u.order.z = best.z; }
+      }
       if (u.def.arch !== 'heli') {
         if (u.af === 'loiter' || u.af === 'attack' || u.af === 'rtb') u.af = u.ammo > 0 ? 'outbound' : 'rtb';
       }

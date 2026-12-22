@@ -316,6 +316,18 @@ function transferResources(from, toId, res, amt) {
   return { ok: true, amt };
 }
 
+// One-shot movement sound when the local player orders units (no looping engine sounds).
+function orderMoveSound(us) {
+  const A = AudioSys;
+  if (!A.ctx || A.muted || !us || !us.length) return;
+  if (!A.can('movesnd', 0.18)) return;
+  const u = us[0], ar = u.def.arch;
+  let n = null;
+  if (u.air) n = (ar === 'heli') ? 'rotor' : (ar === 'jetdrone' || ar === 'fighter' || ar === 'bomber') ? 'jet_lo' : 'prop';
+  else if (u.def.cat === 'veh') n = (ar === 'tank' || ar === 'arty' || ar === 'harvester') ? 'tank_lo' : 'car_lo';
+  if (n) A.play(n, 0.32, rand(0.95, 1.05), 0, 0.5);
+}
+
 function applyNetCommand(pid, c) {
   const p = S.players[pid];
   if (!p || !p.alive || !c) return;
@@ -323,12 +335,12 @@ function applyNetCommand(pid, c) {
   switch (c.k) {
     case 'move': {
       const us = mine(); if (us.length) orderMove(us, c.x, c.z, !!c.am);
-      if (pid === S.localPlayer) sfx('order');
+      if (pid === S.localPlayer) orderMoveSound(us);
       break;
     }
     case 'attack': {
       const t = findEnt(c.tid);
-      if (t && t.hp > 0 && t.team !== p.team) { const us = mine(); if (us.length) orderAttack(us, t); }
+      if (t && t.hp > 0 && t.team !== p.team) { const us = mine(); if (us.length) { orderAttack(us, t); if (pid === S.localPlayer) orderMoveSound(us); } }
       break;
     }
     case 'stop': { const us = mine(); if (us.length) orderStop(us); break; }
