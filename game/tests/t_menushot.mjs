@@ -1,0 +1,13 @@
+import { chromium } from '/home/user/.npm-global/lib/node_modules/playwright/index.mjs';
+const FILE = 'file:///home/user/workspaces/06962c9d-0aff-4f05-8c7f-282bb58a6dc9/files/rust-front.html';
+const browser = await chromium.launch({ args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'] });
+const ctx = await browser.newContext({ viewport:{width:915, height:412}, hasTouch:true, isMobile:true });
+const page = await ctx.newPage();
+const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type()==='error') errs.push(m.text()); });
+await page.goto(FILE); await page.waitForSelector('#loading', { state:'hidden', timeout: 20000 }); await page.waitForTimeout(400);
+await page.screenshot({ path:'s_v5_menu.png' });
+const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: innerWidth, sh: document.getElementById('menu').scrollHeight, ch: innerHeight, contactBottom: Math.round(document.querySelector('#menu [data-contact]').getBoundingClientRect().bottom) }));
+console.log('menu:', JSON.stringify(ov), 'errors', errs.length);
+await page.tap('#mHelp'); await page.waitForTimeout(300);
+await page.screenshot({ path:'s_v5_help.png' });
+await browser.close();

@@ -1,0 +1,22 @@
+import { chromium } from '/home/user/.npm-global/lib/node_modules/playwright/index.mjs';
+const FILE = 'file:///home/user/workspaces/06962c9d-0aff-4f05-8c7f-282bb58a6dc9/files/rust-front.html';
+const browser = await chromium.launch({ args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'] });
+const page = await browser.newPage({ viewport:{width:1100, height:720} });
+const errors = [];
+page.on('console', m => { if (m.type()==='error') { errors.push(m.text()); console.log('ERR', m.text()); } });
+page.on('pageerror', e => { errors.push(e.message); console.log('PAGEERROR', e.message); });
+await page.goto(FILE); await page.waitForTimeout(1500);
+await page.click('#mSkirmish'); await page.waitForTimeout(200);
+await page.click('.mapcard[data-map="oilwar"]'); await page.waitForTimeout(150);
+await page.selectOption('#optSpeed', '2'); await page.selectOption('#optDiff', 'hard');
+await page.click('#setupStart'); await page.waitForTimeout(500);
+const t0 = await page.evaluate(() => ({ time: __RF.S.time, credits: __RF.S.players[0].credits }));
+await page.waitForTimeout(12000);
+const t1 = await page.evaluate(() => { const S = __RF.S; return { time: +S.time.toFixed(1), credits: Math.round(S.players[0].credits), hudMoney: document.getElementById('hMoney').textContent, hudPower: document.getElementById('hPower').textContent, hudFuel: document.getElementById('hFuel').textContent, aiBld: S.buildings.filter(b=>b.team>0).length, aiUnits: S.units.filter(u=>u.team>0).length, frames: Math.round(S.time*30) }; });
+console.log('realtime:', JSON.stringify(t0), '->', JSON.stringify(t1));
+// measure rAF fps in headless
+const fps = await page.evaluate(() => new Promise(res => { let n = 0; const t0 = performance.now(); function f() { n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else res(Math.round(n / 2)); } requestAnimationFrame(f); }));
+console.log('headless swiftshader fps:', fps, 'renderCalls:', await page.evaluate(() => __RF.R3.renderer.info.render.calls));
+await page.screenshot({ path:'shot_realtime.png' });
+console.log('errors:', errors.length);
+await browser.close();
